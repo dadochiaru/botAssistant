@@ -59,6 +59,13 @@ def recupera_agenda(username, password, inizio, fine):
         f"inizia_con={username[:1]!r}, "
         f"finisce_con_lettera={username[-1:].isalpha()}"
     )
+    apici = ("'", '"')
+    print(
+        f"PASSWORD: pass_len={len(password)}, "
+        f"non_ascii={not password.isascii()}, "
+        f"spazi_interni={' ' in password}, "
+        f"apici_agli_estremi={password[:1] in apici or password[-1:] in apici}"
+    )
 
     session = requests.Session()
 
