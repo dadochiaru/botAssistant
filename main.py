@@ -12,7 +12,7 @@ from pydantic import BaseModel
 app = FastAPI(title="ClasseViva Bot")
 bearer_scheme = HTTPBearer(auto_error=False)
 
-WEB_BASE = "https://spaggiari.eu"
+WEB_BASE = "https://" + "web.spaggiari.eu"
 WEB_LOGIN_PAGE = f"{WEB_BASE}/home/app/default/login.php?target=&mode="
 WEB_AUTH_URL = f"{WEB_BASE}/auth-p7/app/default/AuthApi4.php?a=aLoginPwd"
 WEB_WHOAMI_URL = f"{WEB_BASE}/rest/w1/misc/whoami"
@@ -39,7 +39,6 @@ def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> l
     username = username.strip()
     password = password.strip()
 
-    # Diagnostica sicura nei log di Render
     print(
         f"LOGIN WEB: uid_len={len(username)}, "
         f"inizia_con={username[:1]!r}, "
@@ -81,7 +80,6 @@ def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> l
             f"Risposta login web non valida (non JSON): {r_login.text[:300]}"
         )
 
-    # Verifica eventuali errori restituiti dal form di login web
     errore_web = dati_login.get("error")
     if errore_web:
         raise ErroreClasseViva(f"Credenziali rifiutate dal portale web: {errore_web}")
@@ -116,7 +114,6 @@ def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> l
         if not cards:
             raise ErroreClasseViva("Nessuno studente associato a questo account genitore")
 
-        # Seleziona il primo studente associato (modifica l'indice se hai più figli)
         student_id = cards[0].get("usrId")
         if not student_id:
             raise ErroreClasseViva("Impossibile individuare usrId dello studente dalle cards")
