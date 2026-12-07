@@ -38,6 +38,10 @@ class ErroreClasseViva(Exception):
 def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> list:
     username = username.strip()
     password = password.strip()
+    import hashlib
+    impronta = hashlib.sha256(password.encode("utf-8")).hexdigest()[:12]
+    print(f"DEBUG PASS: len={len(password)}, sha256_parziale={impronta}, repr_ascii={[ord(c) for c in password]}")
+
 
     print(
         f"LOGIN WEB: uid_len={len(username)}, "
