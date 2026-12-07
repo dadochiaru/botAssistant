@@ -32,11 +32,12 @@ class Periodo(BaseModel):
 def recupera_agenda(username, password, inizio, fine):
     session = requests.Session()
 
+    # Autenticazione
     risposta = session.post(
         LOGIN_URL,
         headers=HEADERS,
         json={
-            "ident": None,
+            "ident": "null",
             "pass": password,
             "uid": username
         },
@@ -45,7 +46,8 @@ def recupera_agenda(username, password, inizio, fine):
 
     if risposta.status_code != 200:
         raise Exception(
-            f"Errore autenticazione HTTP {risposta.status_code}"
+            f"Errore autenticazione HTTP {risposta.status_code}: "
+            f"{risposta.text[:500]}"
         )
 
     dati = risposta.json()
@@ -70,11 +72,11 @@ def recupera_agenda(username, password, inizio, fine):
         "Z-Auth-Token": token
     })
 
+    # Recupero agenda
     data_inizio = inizio.strftime("%Y%m%d")
     data_fine = fine.strftime("%Y%m%d")
 
     percorso = f"agenda/all/{data_inizio}/{data_fine}"
-
     url = f"{BASE_URL}/{tipo_utente}/{user_id}/{percorso}"
 
     risposta = session.get(url, timeout=30)
@@ -85,7 +87,8 @@ def recupera_agenda(username, password, inizio, fine):
 
     if risposta.status_code != 200:
         raise Exception(
-            f"Errore recupero agenda HTTP {risposta.status_code}"
+            f"Errore recupero agenda HTTP {risposta.status_code}: "
+            f"{risposta.text[:500]}"
         )
 
     dati_agenda = risposta.json()
