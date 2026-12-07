@@ -1,16 +1,26 @@
 
 import os
+import re
+import asyncio
 import secrets
+import requests
 
 from datetime import date
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
-from aiocvv.client import ClassevivaClient
-
 app = FastAPI(title="ClasseViva Bot")
 bearer_scheme = HTTPBearer(auto_error=False)
+
+BASE_URL = "https://web.spaggiari.eu/rest/v1"
+LOGIN_URL = f"{BASE_URL}/auth/login"
+
+HEADERS = {
+    "content-type": "application/json",
+    "Z-Dev-ApiKey": "Tg1NWEwNGIgIC0K",
+    "User-Agent": "CVVS/std/4.2.3 Android/12",
+}
 
 
 class Periodo(BaseModel):
@@ -18,24 +28,69 @@ class Periodo(BaseModel):
     fine: date
 
 
-async def recupera_agenda(username, password, student_id, inizio, fine):
-    # Inizializzazione e autenticazione
-    client = await ClassevivaClient(username, password)
+def recupera_agenda(username, password, inizio, fine):
+    session = requests.Session()
 
-    if client.me is None:
-        raise Exception("Autenticazione non riuscita")
+    payload = {
+        "ident": None,
+        "pass": password,
+        "uid": username
+    }
 
-    # Recupero agenda dello studente
-    risultato = await client.students.agenda(
-        student_id=int(student_id),
-        start=inizio,
-        end=fine
+    risposta = session.post(
+        LOGIN_URL,
+        headers=HEADERS,
+        json=payload,
+        timeout=30
     )
 
-    if isinstance(risultato, dict):
-        eventi = risultato.get("agenda", [])
+    if risposta.status_code == 422:
+        raise Exception("Credenziali rifiutate da ClasseViva")
+
+    risposta.raise_for_status()
+
+    dati_login = risposta.json()
+    token = dati_login.get("token", "")
+    ident = dati_login.get("ident", "")
+
+    if not token or not ident:
+        raise Exception("Risposta di autenticazione incompleta")
+
+    user_id = re.sub(r"\D", "", ident)
+
+    if ident.startswith("G"):
+        tipo_utente = "parents"
+    elif ident.startswith("S"):
+        tipo_utente = "students"
     else:
-        eventi = risultato
+        raise Exception("Tipo di account non riconosciuto")
+
+    session.headers.update({
+        **HEADERS,
+        "Z-Auth-Token": token
+    })
+
+    data_inizio = inizio.strftime("%Y%m%d")
+    data_fine = fine.strftime("%Y%m%d")
+
+    percorso = (
+        f"{BASE_URL}/{tipo_utente}/{user_id}/"
+        f"agenda/all/{data_inizio}/{data_fine}"
+    )
+
+    risposta = session.get(percorso, timeout=30)
+
+    if risposta.status_code == 404 and tipo_utente == "parents":
+        percorso = (
+            f"{BASE_URL}/students/{user_id}/"
+            f"agenda/all/{data_inizio}/{data_fine}"
+        )
+        risposta = session.get(percorso, timeout=30)
+
+    risposta.raise_for_status()
+
+    dati = risposta.json()
+    eventi = dati.get("agenda", [])
 
     return eventi if isinstance(eventi, list) else []
 
@@ -65,19 +120,18 @@ async def riepilogo(
 
     username = os.getenv("CLASSEVIVA_USERNAME")
     password = os.getenv("CLASSEVIVA_PASSWORD")
-    student_id = os.getenv("CLASSEVIVA_STUDENT_ID")
 
-    if not username or not password or not student_id:
+    if not username or not password:
         raise HTTPException(503, "Credenziali non configurate")
 
     if periodo.fine < periodo.inizio:
         raise HTTPException(400, "La data finale precede quella iniziale")
 
     try:
-        eventi = await recupera_agenda(
+        eventi = await asyncio.to_thread(
+            recupera_agenda,
             username,
             password,
-            student_id,
             periodo.inizio,
             periodo.fine
         )
