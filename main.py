@@ -1,7 +1,17 @@
-from fastapi import FastAPI
+import os
+import secrets
+
 from datetime import date
+from fastapi import FastAPI, HTTPException, Header
+from pydantic import BaseModel
+from classeviva import Utente
 
 app = FastAPI(title="ClasseViva Bot")
+
+
+class Periodo(BaseModel):
+    inizio: date
+    fine: date
 
 
 @app.get("/")
@@ -13,13 +23,64 @@ def home():
 
 
 @app.post("/riepilogo")
-def riepilogo(data: dict):
-    inizio = data.get("inizio")
-    fine = data.get("fine")
+async def riepilogo(
+    periodo: Periodo,
+    authorization: str | None = Header(default=None)
+):
+    # Controllo di sicurezza
+    token = os.getenv("API_TOKEN")
 
-    return {
-        "stato": "successo",
-        "inizio": inizio,
-        "fine": fine,
-        "messaggio": "Server ClasseViva funzionante!"
-    }
+    if not token:
+        raise HTTPException(
+            status_code=503,
+            detail="Token API non configurato"
+        )
+
+    if not authorization or not secrets.compare_digest(
+        authorization, f"Bearer {token}"
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Non autorizzato"
+        )
+
+    # Recupero credenziali ClasseViva
+    username = os.getenv("CLASSEVIVA_USERNAME")
+    password = os.getenv("CLASSEVIVA_PASSWORD")
+
+    if not username or not password:
+        raise HTTPException(
+            status_code=503,
+            detail="Credenziali ClasseViva non configurate"
+        )
+
+    if periodo.fine < periodo.inizio:
+        raise HTTPException(
+            status_code=400,
+            detail="La data finale precede quella iniziale"
+        )
+
+    try:
+        # Autenticazione
+        utente = Utente(username, password)
+        await utente.accedi()
+
+        # Recupero agenda
+        eventi = await utente.agenda_da_a(
+            inizio=periodo.inizio.isoformat(),
+            fine=periodo.fine.isoformat()
+        )
+
+        return {
+            "stato": "successo",
+            "inizio": periodo.inizio.isoformat(),
+            "fine": periodo.fine.isoformat(),
+            "numero_eventi": len(eventi),
+            "eventi": eventi
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Errore durante il collegamento a ClasseViva"
+        )
