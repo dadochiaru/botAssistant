@@ -1,4 +1,3 @@
-
 import os
 import re
 import asyncio
@@ -16,6 +15,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 BASE_URL = "https://web.spaggiari.eu/rest/v1"
 LOGIN_URL = f"{BASE_URL}/auth/login"
 
+# Intestazioni identiche a quelle di dvbit/classeviva e Classeviva.py
 HEADERS = {
     "content-type": "application/json",
     "Z-Dev-ApiKey": "Tg1NWEwNGIgIC0K",
@@ -28,85 +28,82 @@ class Periodo(BaseModel):
     fine: date
 
 
-def recupera_agenda(username, password, inizio, fine):
-    session = requests.Session()
+class ErroreClasseViva(Exception):
+    pass
 
-    payload = {
-        "ident": None,
-        "pass": password,
-        "uid": username
-    }
+
+def _get_con_fallback(session, tipo_utente, user_id, percorso):
+    """GET su /parents/... ; se 404 riprova su /students/... (come l'integrazione HA)."""
+    url = f"{BASE_URL}/{tipo_utente}/{user_id}/{percorso}"
+    risposta = session.get(url, timeout=30)
+
+    if risposta.status_code == 404 and tipo_utente == "parents":
+        url = f"{BASE_URL}/students/{user_id}/{percorso}"
+        risposta = session.get(url, timeout=30)
+
+    if risposta.status_code != 200:
+        raise ErroreClasseViva(
+            f"API HTTP {risposta.status_code} su {url.replace(BASE_URL, '')}: "
+            f"{risposta.text[:300]}"
+        )
+    return risposta.json()
+
+
+def recupera_agenda(username, password, inizio, fine):
+    username = username.strip()
+    password = password.strip()
+
+    # Diagnostica non sensibile: non stampa mai username o password
+    print(
+        f"LOGIN: uid_len={len(username)}, "
+        f"inizia_con={username[:1]!r}, "
+        f"finisce_con_lettera={username[-1:].isalpha()}"
+    )
+
+    session = requests.Session()
 
     risposta = session.post(
         LOGIN_URL,
         headers=HEADERS,
-        json=payload,
-        timeout=30
+        json={"ident": None, "pass": password, "uid": username},
+        timeout=30,
     )
 
-    if risposta.status_code == 422:
-        raise Exception("Credenziali rifiutate da ClasseViva")
-
-    risposta.raise_for_status()
+    if risposta.status_code != 200:
+        raise ErroreClasseViva(
+            f"Login HTTP {risposta.status_code}: {risposta.text[:300]}"
+        )
 
     dati_login = risposta.json()
     token = dati_login.get("token", "")
     ident = dati_login.get("ident", "")
 
     if not token or not ident:
-        raise Exception("Risposta di autenticazione incompleta")
+        raise ErroreClasseViva(
+            f"Risposta di login incompleta (chiavi: {list(dati_login.keys())})"
+        )
 
     user_id = re.sub(r"\D", "", ident)
+    tipo_utente = "parents" if ident.startswith("G") else "students"
 
-    if ident.startswith("G"):
-        tipo_utente = "parents"
-    elif ident.startswith("S"):
-        tipo_utente = "students"
-    else:
-        raise Exception("Tipo di account non riconosciuto")
+    session.headers.update({**HEADERS, "Z-Auth-Token": token})
 
-    session.headers.update({
-        **HEADERS,
-        "Z-Auth-Token": token
-    })
+    percorso = f"agenda/all/{inizio.strftime('%Y%m%d')}/{fine.strftime('%Y%m%d')}"
+    dati = _get_con_fallback(session, tipo_utente, user_id, percorso)
 
-    data_inizio = inizio.strftime("%Y%m%d")
-    data_fine = fine.strftime("%Y%m%d")
-
-    percorso = (
-        f"{BASE_URL}/{tipo_utente}/{user_id}/"
-        f"agenda/all/{data_inizio}/{data_fine}"
-    )
-
-    risposta = session.get(percorso, timeout=30)
-
-    if risposta.status_code == 404 and tipo_utente == "parents":
-        percorso = (
-            f"{BASE_URL}/students/{user_id}/"
-            f"agenda/all/{data_inizio}/{data_fine}"
-        )
-        risposta = session.get(percorso, timeout=30)
-
-    risposta.raise_for_status()
-
-    dati = risposta.json()
     eventi = dati.get("agenda", [])
-
     return eventi if isinstance(eventi, list) else []
 
 
 @app.get("/")
 def home():
-    return {
-        "status": "online",
-        "server": "ClasseViva Bot"
-    }
+    return {"status": "online", "server": "ClasseViva Bot"}
 
 
 @app.post("/riepilogo")
 async def riepilogo(
     periodo: Periodo,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ):
     api_token = os.getenv("API_TOKEN")
 
@@ -129,11 +126,7 @@ async def riepilogo(
 
     try:
         eventi = await asyncio.to_thread(
-            recupera_agenda,
-            username,
-            password,
-            periodo.inizio,
-            periodo.fine
+            recupera_agenda, username, password, periodo.inizio, periodo.fine
         )
 
         return {
@@ -141,14 +134,11 @@ async def riepilogo(
             "inizio": periodo.inizio.isoformat(),
             "fine": periodo.fine.isoformat(),
             "numero_eventi": len(eventi),
-            "eventi": eventi
+            "eventi": eventi,
         }
 
     except Exception as errore:
-        print(
-            f"ERRORE CLASSEVIVA: {type(errore).__name__}: {errore}"
-        )
-        raise HTTPException(
-            502,
-            "Errore durante il collegamento a ClasseViva"
-        )
+        print(f"ERRORE CLASSEVIVA: {type(errore).__name__}: {errore}")
+        # Dettaglio temporaneo per il debug: l'endpoint e' protetto da Bearer.
+        # A funzionamento verificato lo sostituiamo con un messaggio generico.
+        raise HTTPException(502, f"Errore ClasseViva: {errore}")
