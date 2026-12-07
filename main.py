@@ -149,3 +149,75 @@ async def riepilogo(
         # Dettaglio temporaneo per il debug: l'endpoint e' protetto da Bearer.
         # A funzionamento verificato lo sostituiamo con un messaggio generico.
         raise HTTPException(502, f"Errore ClasseViva: {errore}")
+
+
+# ---------------------------------------------------------------------------
+# TEMPORANEO: diagnostica del login "web" (stesso flusso del browser e di
+# Classeviva.py 1.3.0). Da rimuovere a debug finito.
+# ---------------------------------------------------------------------------
+WEB_BASE = "https://web.spaggiari.eu"
+WEB_LOGIN_PAGE = f"{WEB_BASE}/home/app/default/login.php?target=&mode="
+WEB_AUTH = f"{WEB_BASE}/auth-p7/app/default/AuthApi4.php?a=aLoginPwd"
+WEB_WHOAMI = f"{WEB_BASE}/rest/w1/misc/whoami"
+
+WEB_HEADERS = {
+    "Z-Dev-ApiKey": "Tg1NWEwNGIgIC0K",
+    "User-Agent": "CVVS/std/4.2.3 Android/12",
+    "X-Requested-With": "XMLHttpRequest",
+    "Origin": WEB_BASE,
+    "Referer": WEB_LOGIN_PAGE,
+}
+
+
+def diagnostica_web(username, password):
+    esito = {}
+    s = requests.Session()
+    s.headers.update(WEB_HEADERS)
+
+    r = s.get(WEB_LOGIN_PAGE, allow_redirects=True, timeout=30)
+    esito["pagina_login_http"] = r.status_code
+
+    r = s.post(
+        WEB_AUTH,
+        data={"cid": "", "uid": username.strip(), "pwd": password.strip(),
+              "pin": "", "target": ""},
+        timeout=30,
+    )
+    esito["login_web_http"] = r.status_code
+    if r.status_code != 200:
+        esito["login_web_corpo"] = r.text[:300]
+        return esito
+
+    try:
+        esito["login_web_chiavi"] = list(r.json().keys())
+    except Exception:
+        esito["login_web_corpo"] = r.text[:300]
+
+    w = s.get(WEB_WHOAMI, timeout=30)
+    esito["whoami_http"] = w.status_code
+    if w.status_code == 200:
+        j = w.json()
+        esito["whoami_chiavi"] = list(j.keys())
+        esito["ident_inizia_con"] = str(j.get("ident", ""))[:1]
+    else:
+        esito["whoami_corpo"] = w.text[:300]
+    return esito
+
+
+@app.post("/diagnostica")
+async def diagnostica(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    api_token = os.getenv("API_TOKEN")
+    if not api_token or not credentials or not secrets.compare_digest(
+        credentials.credentials, api_token
+    ):
+        raise HTTPException(401, "Non autorizzato")
+
+    username = os.getenv("CLASSEVIVA_USERNAME", "")
+    password = os.getenv("CLASSEVIVA_PASSWORD", "")
+    try:
+        return await asyncio.to_thread(diagnostica_web, username, password)
+    except Exception as errore:
+        print(f"ERRORE DIAGNOSTICA: {type(errore).__name__}: {errore}")
+        raise HTTPException(502, f"Errore diagnostica: {errore}")
