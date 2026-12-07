@@ -6,10 +6,13 @@ import secrets
 import requests
 
 from datetime import date
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 app = FastAPI(title="ClasseViva Bot")
+
+bearer_scheme = HTTPBearer(auto_error=False)
 
 BASE_URL = "https://web.spaggiari.eu/rest/v1"
 LOGIN_URL = f"{BASE_URL}/auth/login"
@@ -29,7 +32,6 @@ class Periodo(BaseModel):
 def recupera_agenda(username, password, inizio, fine):
     session = requests.Session()
 
-    # Autenticazione
     risposta = session.post(
         LOGIN_URL,
         headers=HEADERS,
@@ -54,7 +56,6 @@ def recupera_agenda(username, password, inizio, fine):
     if not token or not ident:
         raise Exception("Risposta di autenticazione incompleta")
 
-    # Riconoscimento account
     user_id = re.sub(r"\D", "", ident)
 
     if ident.startswith("G"):
@@ -69,7 +70,6 @@ def recupera_agenda(username, password, inizio, fine):
         "Z-Auth-Token": token
     })
 
-    # Recupero agenda
     data_inizio = inizio.strftime("%Y%m%d")
     data_fine = fine.strftime("%Y%m%d")
 
@@ -79,7 +79,6 @@ def recupera_agenda(username, password, inizio, fine):
 
     risposta = session.get(url, timeout=30)
 
-    # Tentativo alternativo se l'account genitore riceve 404
     if risposta.status_code == 404 and tipo_utente == "parents":
         url = f"{BASE_URL}/students/{user_id}/{percorso}"
         risposta = session.get(url, timeout=30)
@@ -105,9 +104,8 @@ def home():
 @app.post("/riepilogo")
 async def riepilogo(
     periodo: Periodo,
-    authorization: str | None = Header(default=None)
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)
 ):
-    # Controllo sicurezza API
     api_token = os.getenv("API_TOKEN")
 
     if not api_token:
@@ -116,15 +114,14 @@ async def riepilogo(
             detail="Token API non configurato"
         )
 
-    if not authorization or not secrets.compare_digest(
-        authorization, f"Bearer {api_token}"
+    if not credentials or not secrets.compare_digest(
+        credentials.credentials, api_token
     ):
         raise HTTPException(
             status_code=401,
             detail="Non autorizzato"
         )
 
-    # Recupero credenziali
     username = os.getenv("CLASSEVIVA_USERNAME")
     password = os.getenv("CLASSEVIVA_PASSWORD")
 
