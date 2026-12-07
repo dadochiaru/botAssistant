@@ -12,13 +12,17 @@ from pydantic import BaseModel
 app = FastAPI(title="ClasseViva Bot")
 bearer_scheme = HTTPBearer(auto_error=False)
 
-BASE_URL = "https://web.spaggiari.eu/rest/v1"
-LOGIN_URL = f"{BASE_URL}/auth/login"
+WEB_BASE = "https://spaggiari.eu"
+WEB_LOGIN_PAGE = f"{WEB_BASE}/home/app/default/login.php?target=&mode="
+WEB_AUTH_URL = f"{WEB_BASE}/auth-p7/app/default/AuthApi4.php?a=aLoginPwd"
+WEB_WHOAMI_URL = f"{WEB_BASE}/rest/w1/misc/whoami"
+WEB_REST_BASE = f"{WEB_BASE}/rest/w1"
 
-HEADERS = {
-    "content-type": "application/json",
-    "Z-Dev-ApiKey": "Tg1NWEwNGIgIC0K",
-    "User-Agent": "CVVS/std/4.2.3 Android/12",
+WEB_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "X-Requested-With": "XMLHttpRequest",
+    "Origin": WEB_BASE,
+    "Referer": WEB_LOGIN_PAGE,
 }
 
 
@@ -35,43 +39,72 @@ def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> l
     username = username.strip()
     password = password.strip()
 
-    # Diagnostica non sensibile per verificare la lettura delle variabili d'ambiente
+    # Diagnostica sicura nei log di Render
     print(
-        f"LOGIN: uid_len={len(username)}, "
+        f"LOGIN WEB: uid_len={len(username)}, "
         f"inizia_con={username[:1]!r}, "
         f"finisce_con_lettera={username[-1:].isalpha()}"
     )
 
     session = requests.Session()
+    session.headers.update(WEB_HEADERS)
 
-    # 1. Autenticazione
-    risposta = session.post(
-        LOGIN_URL,
-        headers=HEADERS,
-        json={"ident": None, "pass": password, "uid": username},
+    # 1. Apre la pagina iniziale per inizializzare i cookie di sessione (PHPSESSID)
+    r_init = session.get(WEB_LOGIN_PAGE, allow_redirects=True, timeout=30)
+    if r_init.status_code != 200:
+        raise ErroreClasseViva(
+            f"Pagina login non raggiungibile HTTP {r_init.status_code}"
+        )
+
+    # 2. Esegue il login esattamente come il browser (accetta asterischi e simboli)
+    r_login = session.post(
+        WEB_AUTH_URL,
+        data={
+            "cid": "",
+            "uid": username,
+            "pwd": password,
+            "pin": "",
+            "target": "",
+        },
         timeout=30,
     )
 
-    if risposta.status_code != 200:
+    if r_login.status_code != 200:
         raise ErroreClasseViva(
-            f"Login HTTP {risposta.status_code}: {risposta.text[:300]}"
+            f"Login Web HTTP {r_login.status_code}: {r_login.text[:300]}"
         )
 
-    dati_login = risposta.json()
-    token = dati_login.get("token", "")
-    ident = dati_login.get("ident", "")
-
-    if not token or not ident:
+    try:
+        dati_login = r_login.json()
+    except Exception:
         raise ErroreClasseViva(
-            f"Risposta di login incompleta (chiavi: {list(dati_login.keys())})"
+            f"Risposta login web non valida (non JSON): {r_login.text[:300]}"
+        )
+
+    # Verifica eventuali errori restituiti dal form di login web
+    errore_web = dati_login.get("error")
+    if errore_web:
+        raise ErroreClasseViva(f"Credenziali rifiutate dal portale web: {errore_web}")
+
+    # 3. Recupera l'identità e l'ID utente tramite whoami
+    r_who = session.get(WEB_WHOAMI_URL, timeout=30)
+    if r_who.status_code != 200:
+        raise ErroreClasseViva(
+            f"Errore whoami HTTP {r_who.status_code}: {r_who.text[:300]}"
+        )
+
+    dati_who = r_who.json()
+    ident = str(dati_who.get("ident", ""))
+    if not ident:
+        raise ErroreClasseViva(
+            f"Ident non trovato in whoami (chiavi: {list(dati_who.keys())})"
         )
 
     user_id = re.sub(r"\D", "", ident)
-    session.headers.update({**HEADERS, "Z-Auth-Token": token})
 
-    # 2. Se l'account è Genitore (inizia con 'G'), recupera l'ID dello studente associato
+    # 4. Se è un account Genitore (G...), recupera l'ID dello studente associato
     if ident.startswith("G"):
-        url_cards = f"{BASE_URL}/parents/{user_id}/cards"
+        url_cards = f"{WEB_REST_BASE}/parents/{user_id}/cards"
         r_cards = session.get(url_cards, timeout=30)
 
         if r_cards.status_code != 200:
@@ -90,25 +123,24 @@ def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> l
     else:
         student_id = user_id
 
-    # 3. Recupero eventi dell'agenda per lo studente
+    # 5. Recupera gli eventi dell'agenda per lo studente
     percorso = f"agenda/all/{inizio.strftime('%Y%m%d')}/{fine.strftime('%Y%m%d')}"
-    url_agenda = f"{BASE_URL}/students/{student_id}/{percorso}"
-    risposta_agenda = session.get(url_agenda, timeout=30)
+    url_agenda = f"{WEB_REST_BASE}/students/{student_id}/{percorso}"
+    r_agenda = session.get(url_agenda, timeout=30)
 
-    if risposta_agenda.status_code != 200:
+    if r_agenda.status_code != 200:
         raise ErroreClasseViva(
-            f"API HTTP {risposta_agenda.status_code} su {url_agenda.replace(BASE_URL, '')}: "
-            f"{risposta_agenda.text[:300]}"
+            f"Agenda HTTP {r_agenda.status_code} su {url_agenda}: {r_agenda.text[:300]}"
         )
 
-    dati = risposta_agenda.json()
-    eventi = dati.get("agenda", [])
+    dati_agenda = r_agenda.json()
+    eventi = dati_agenda.get("agenda", [])
     return eventi if isinstance(eventi, list) else []
 
 
 @app.get("/")
 def home():
-    return {"status": "online", "server": "ClasseViva Bot"}
+    return {"status": "online", "server": "ClasseViva Bot (Web Login)"}
 
 
 @app.post("/riepilogo")
