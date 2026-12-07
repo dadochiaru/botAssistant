@@ -79,8 +79,9 @@ async def riepilogo(
             "eventi": eventi
         }
 
-    except Exception:
-        raise HTTPException(
-            status_code=502,
-            detail="Errore durante il collegamento a ClasseViva"
-        )
+   except Exception as errore:
+    print(f"ERRORE CLASSEVIVA: {type(errore).__name__}: {errore}")
+    raise HTTPException(
+        status_code=502,
+        detail="Errore durante il collegamento a ClasseViva"
+    )
