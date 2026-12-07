@@ -12,7 +12,7 @@ from pydantic import BaseModel
 app = FastAPI(title="ClasseViva Bot")
 bearer_scheme = HTTPBearer(auto_error=False)
 
-BASE_URL = "https://spaggiari.eu"
+BASE_URL = "https://web.spaggiari.eu/rest/v1"
 LOGIN_URL = f"{BASE_URL}/auth/login"
 
 HEADERS = {
