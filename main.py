@@ -12,10 +12,9 @@ from pydantic import BaseModel
 app = FastAPI(title="ClasseViva Bot")
 bearer_scheme = HTTPBearer(auto_error=False)
 
-BASE_URL = "https://web.spaggiari.eu/rest/v1"
+BASE_URL = "https://spaggiari.eu"
 LOGIN_URL = f"{BASE_URL}/auth/login"
 
-# Intestazioni identiche a quelle di dvbit/classeviva e Classeviva.py
 HEADERS = {
     "content-type": "application/json",
     "Z-Dev-ApiKey": "Tg1NWEwNGIgIC0K",
@@ -32,43 +31,20 @@ class ErroreClasseViva(Exception):
     pass
 
 
-def _get_con_fallback(session, tipo_utente, user_id, percorso):
-    """GET su /parents/... ; se 404 riprova su /students/... (come l'integrazione HA)."""
-    url = f"{BASE_URL}/{tipo_utente}/{user_id}/{percorso}"
-    risposta = session.get(url, timeout=30)
-
-    if risposta.status_code == 404 and tipo_utente == "parents":
-        url = f"{BASE_URL}/students/{user_id}/{percorso}"
-        risposta = session.get(url, timeout=30)
-
-    if risposta.status_code != 200:
-        raise ErroreClasseViva(
-            f"API HTTP {risposta.status_code} su {url.replace(BASE_URL, '')}: "
-            f"{risposta.text[:300]}"
-        )
-    return risposta.json()
-
-
-def recupera_agenda(username, password, inizio, fine):
+def recupera_agenda(username: str, password: str, inizio: date, fine: date) -> list:
     username = username.strip()
     password = password.strip()
 
-    # Diagnostica non sensibile: non stampa mai username o password
+    # Diagnostica non sensibile per verificare la lettura delle variabili d'ambiente
     print(
         f"LOGIN: uid_len={len(username)}, "
         f"inizia_con={username[:1]!r}, "
         f"finisce_con_lettera={username[-1:].isalpha()}"
     )
-    apici = ("'", '"')
-    print(
-        f"PASSWORD: pass_len={len(password)}, "
-        f"non_ascii={not password.isascii()}, "
-        f"spazi_interni={' ' in password}, "
-        f"apici_agli_estremi={password[:1] in apici or password[-1:] in apici}"
-    )
 
     session = requests.Session()
 
+    # 1. Autenticazione
     risposta = session.post(
         LOGIN_URL,
         headers=HEADERS,
@@ -91,13 +67,41 @@ def recupera_agenda(username, password, inizio, fine):
         )
 
     user_id = re.sub(r"\D", "", ident)
-    tipo_utente = "parents" if ident.startswith("G") else "students"
-
     session.headers.update({**HEADERS, "Z-Auth-Token": token})
 
-    percorso = f"agenda/all/{inizio.strftime('%Y%m%d')}/{fine.strftime('%Y%m%d')}"
-    dati = _get_con_fallback(session, tipo_utente, user_id, percorso)
+    # 2. Se l'account è Genitore (inizia con 'G'), recupera l'ID dello studente associato
+    if ident.startswith("G"):
+        url_cards = f"{BASE_URL}/parents/{user_id}/cards"
+        r_cards = session.get(url_cards, timeout=30)
 
+        if r_cards.status_code != 200:
+            raise ErroreClasseViva(
+                f"Errore recupero profili studente HTTP {r_cards.status_code}: {r_cards.text[:300]}"
+            )
+
+        cards = r_cards.json().get("cards", [])
+        if not cards:
+            raise ErroreClasseViva("Nessuno studente associato a questo account genitore")
+
+        # Seleziona il primo studente associato (modifica l'indice se hai più figli)
+        student_id = cards[0].get("usrId")
+        if not student_id:
+            raise ErroreClasseViva("Impossibile individuare usrId dello studente dalle cards")
+    else:
+        student_id = user_id
+
+    # 3. Recupero eventi dell'agenda per lo studente
+    percorso = f"agenda/all/{inizio.strftime('%Y%m%d')}/{fine.strftime('%Y%m%d')}"
+    url_agenda = f"{BASE_URL}/students/{student_id}/{percorso}"
+    risposta_agenda = session.get(url_agenda, timeout=30)
+
+    if risposta_agenda.status_code != 200:
+        raise ErroreClasseViva(
+            f"API HTTP {risposta_agenda.status_code} su {url_agenda.replace(BASE_URL, '')}: "
+            f"{risposta_agenda.text[:300]}"
+        )
+
+    dati = risposta_agenda.json()
     eventi = dati.get("agenda", [])
     return eventi if isinstance(eventi, list) else []
 
@@ -146,78 +150,4 @@ async def riepilogo(
 
     except Exception as errore:
         print(f"ERRORE CLASSEVIVA: {type(errore).__name__}: {errore}")
-        # Dettaglio temporaneo per il debug: l'endpoint e' protetto da Bearer.
-        # A funzionamento verificato lo sostituiamo con un messaggio generico.
         raise HTTPException(502, f"Errore ClasseViva: {errore}")
-
-
-# ---------------------------------------------------------------------------
-# TEMPORANEO: diagnostica del login "web" (stesso flusso del browser e di
-# Classeviva.py 1.3.0). Da rimuovere a debug finito.
-# ---------------------------------------------------------------------------
-WEB_BASE = "https://web.spaggiari.eu"
-WEB_LOGIN_PAGE = f"{WEB_BASE}/home/app/default/login.php?target=&mode="
-WEB_AUTH = f"{WEB_BASE}/auth-p7/app/default/AuthApi4.php?a=aLoginPwd"
-WEB_WHOAMI = f"{WEB_BASE}/rest/w1/misc/whoami"
-
-WEB_HEADERS = {
-    "Z-Dev-ApiKey": "Tg1NWEwNGIgIC0K",
-    "User-Agent": "CVVS/std/4.2.3 Android/12",
-    "X-Requested-With": "XMLHttpRequest",
-    "Origin": WEB_BASE,
-    "Referer": WEB_LOGIN_PAGE,
-}
-
-
-def diagnostica_web(username, password):
-    esito = {}
-    s = requests.Session()
-    s.headers.update(WEB_HEADERS)
-
-    r = s.get(WEB_LOGIN_PAGE, allow_redirects=True, timeout=30)
-    esito["pagina_login_http"] = r.status_code
-
-    r = s.post(
-        WEB_AUTH,
-        data={"cid": "", "uid": username.strip(), "pwd": password.strip(),
-              "pin": "", "target": ""},
-        timeout=30,
-    )
-    esito["login_web_http"] = r.status_code
-    if r.status_code != 200:
-        esito["login_web_corpo"] = r.text[:300]
-        return esito
-
-    try:
-        esito["login_web_chiavi"] = list(r.json().keys())
-    except Exception:
-        esito["login_web_corpo"] = r.text[:300]
-
-    w = s.get(WEB_WHOAMI, timeout=30)
-    esito["whoami_http"] = w.status_code
-    if w.status_code == 200:
-        j = w.json()
-        esito["whoami_chiavi"] = list(j.keys())
-        esito["ident_inizia_con"] = str(j.get("ident", ""))[:1]
-    else:
-        esito["whoami_corpo"] = w.text[:300]
-    return esito
-
-
-@app.post("/diagnostica")
-async def diagnostica(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-):
-    api_token = os.getenv("API_TOKEN")
-    if not api_token or not credentials or not secrets.compare_digest(
-        credentials.credentials, api_token
-    ):
-        raise HTTPException(401, "Non autorizzato")
-
-    username = os.getenv("CLASSEVIVA_USERNAME", "")
-    password = os.getenv("CLASSEVIVA_PASSWORD", "")
-    try:
-        return await asyncio.to_thread(diagnostica_web, username, password)
-    except Exception as errore:
-        print(f"ERRORE DIAGNOSTICA: {type(errore).__name__}: {errore}")
-        raise HTTPException(502, f"Errore diagnostica: {errore}")
