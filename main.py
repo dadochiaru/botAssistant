@@ -25,6 +25,8 @@ def verifica_accesso(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ):
     codice = os.getenv("ACCESS_CODE")
+    print("ACCESS_CODE presente:", codice is not None)
+    print("ACCESS_CODE vuoto:", not bool(codice))
     if not codice:
         raise HTTPException(503, "ACCESS_CODE non configurato")
     if not credentials or not secrets.compare_digest(
