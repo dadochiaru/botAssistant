@@ -2,6 +2,7 @@ import asyncio
 import os
 import secrets
 from typing import Literal
+from google import genai
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -35,19 +36,55 @@ def verifica_accesso(
         raise HTTPException(401, "Codice d'accesso non valido")
 
 
+
 def rispondi(messaggi: list[Messaggio]) -> str:
-    # ------------------------------------------------------------------
-    # PUNTO DI INTEGRAZIONE: qui collegherai il modello (Gemini).
-    # Riceve la conversazione (ultimi messaggi, dal piu' vecchio al piu'
-    # recente) e deve restituire il testo della risposta.
-    # La chiave del modello va letta con os.getenv(...) da una variabile
-    # d'ambiente su Render, mai scritta nel codice.
-    # ------------------------------------------------------------------
-    ultimo = messaggi[-1].testo
-    return (
-        "Sono NyxAI e il server funziona. Il modello AI non è ancora "
-        f"collegato. Hai scritto: «{ultimo}»"
-    )
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY non configurata")
+
+    modello = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+
+    client = genai.Client(api_key=api_key)
+
+    try:
+        cronologia = []
+
+        for messaggio in messaggi:
+            cronologia.append({
+                "role": (
+                    "user" if messaggio.ruolo == "user"
+                    else "model"
+                ),
+                "parts": [{"text": messaggio.testo}]
+            })
+
+        risposta = client.models.generate_content(
+            model=modello,
+            contents=cronologia,
+            config={
+                "system_instruction": (
+                    "Ti chiami NyxAI. Sei un assistente "
+                    "AI preciso, competente e disponibile. "
+                    "Rispondi in italiano, salvo diversa "
+                    "richiesta dell'utente. "
+                    "Fornisci risposte chiare e ben strutturate."
+                ),
+                "temperature": 0.7,
+                "max_output_tokens": 2048
+            }
+        )
+
+        testo = risposta.text
+
+        if not testo:
+            raise RuntimeError("Gemini ha restituito una risposta vuota")
+
+        return testo
+
+    finally:
+        client.close()
+
 
 
 @app.post("/chat", dependencies=[Depends(verifica_accesso)])
